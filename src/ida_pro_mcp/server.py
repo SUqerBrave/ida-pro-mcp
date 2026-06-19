@@ -281,7 +281,8 @@ def main():
         type=str,
         default=None,
         help="MCP transport for install: 'streamable-http' (default), 'stdio', or 'sse'. "
-        "For running: use stdio (default) or pass a URL (e.g., http://127.0.0.1:8744[/mcp|/sse])",
+        "For running: use stdio (default) or pass a bind URL "
+        "(e.g., http://0.0.0.0:8744[/mcp|/sse])",
     )
     parser.add_argument(
         "--scope",

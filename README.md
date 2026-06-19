@@ -154,23 +154,53 @@ You should also use a tool like Lumina or FLIRT to try and resolve all the open 
 
 ## Transports & Headless MCP
 
-You can run an SSE server to connect to the user interface like this:
+Build a wheel and source distribution that can be installed with `pip`:
 
 ```sh
-uv run ida-pro-mcp --transport http://127.0.0.1:8744/sse
+make build
+python -m pip install dist/ida_pro_mcp-*.whl
 ```
+
+The generated packages are placed in `dist/`. `make install` builds and
+installs the wheel into the current Python environment.
+
+The IDA GUI plugin listens on `0.0.0.0:13337` by default. An MCP client on
+another machine connects directly using the IDA machine's LAN address:
+
+```text
+http://IDA_MACHINE_IP:13337/mcp
+```
+
+`0.0.0.0` is a bind address, not a client destination. Public binding exposes
+IDA MCP operations to the network, so only use it on a trusted network or
+restrict port `13337` with a firewall. The host and port can be changed from
+IDA's **Edit -> Plugins -> MCP Configuration** menu.
+
+You can also run the packaged proxy as a network-accessible Streamable HTTP or
+SSE server:
+
+```sh
+ida-pro-mcp --transport http://0.0.0.0:8744/mcp
+ida-pro-mcp --transport http://0.0.0.0:8744/sse
+```
+
+Remote clients use `http://IDA_MACHINE_IP:8744/mcp` or `/sse`.
 
 After installing [`idalib`](https://docs.hex-rays.com/core/idalib/getting-started) you can also run a headless MCP server. You can start with an initial binary:
 
 ```sh
-uv run idalib-mcp --host 127.0.0.1 --port 8745 path/to/executable
+idalib-mcp --port 8745 path/to/executable
 ```
 
 Or start without a binary and open arbitrary files later with `idb_open(...)`:
 
 ```sh
-uv run idalib-mcp --host 127.0.0.1 --port 8745
+idalib-mcp --port 8745
 ```
+
+`idalib-mcp` listens on `0.0.0.0` by default. Remote clients use
+`http://IDA_MACHINE_IP:8745/mcp`. Pass `--host 127.0.0.1` for loopback-only
+access.
 
 For stdio-based clients, use:
 

@@ -220,7 +220,8 @@ class MCP(idaapi.plugin_t):
     wanted_name = "MCP"
     wanted_hotkey = "Ctrl-Alt-M"
 
-    DEFAULT_HOST = "127.0.0.1"
+    # Use the machine's actual IP in client URLs. 0.0.0.0 is a bind address.
+    DEFAULT_HOST = "0.0.0.0"
     DEFAULT_PORT = 13337
 
     def init(self):
@@ -342,5 +343,4 @@ class MCP(idaapi.plugin_t):
 
 def PLUGIN_ENTRY():
     return MCP()
-
 
