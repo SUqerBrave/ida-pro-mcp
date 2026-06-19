@@ -54,7 +54,23 @@
 
 - `discovery._find_existing_idb` 之前只检查 `<stem>.i64` / `<stem>.idb`，漏掉 IDA 在 Windows 默认生成的 `<full_name>.i64`（append 形式）。结果 `launch_gui_instance` 把 dll 路径直接传给 IDA，触发「是否覆盖已有数据库」弹窗。已改为先查 append 再查 stem 形式，与 `api_batch._find_idb_path` 保持一致。
   - 触发场景：`open_instance(file_path=steamclient64.dll)` 时已有 `steamclient64.dll.i64`，旧逻辑不识别导致弹窗。
-  - 验证：单元测试 `tests/test_server_transport.py` 全部通过。重启控制器后生效。
+  - 验证：单元测试 `tests/test_server_transport.py` 全部通过。热补丁后无需重启控制器即可生效（见下）。
+
+## 实际运行验证
+
+- 在控制器 (PID 8920, port 13337) 上用 `py_eval` 直接修改 `C:\Users\Admin\AppData\Roaming\Hex-Rays\IDA Pro\plugins\ida_mcp\discovery.py` 中的 `_find_existing_idb` 实现，然后 `importlib.reload` 让控制器立刻采用新版本（不需重启）。
+- 重载后 `_controller_port` 全局变量被清空，需要重调 `api_controller.configure_controller(13337, 13337, os.getpid())` 恢复控制器路由钩子。说明：正式重启后这个状态会由 `ida_mcp.py` 的 plugin 启动流程自动重建。
+- 端到端测试：
+  - `list_instances` → 1 个控制器
+  - `open_instance(file_path=steamclient64.dll, switch=false)` → 副实例 PID 8120:13338 启动，**无弹窗**，直接打开现有 `.i64`
+  - `select_instance(gui:8120:13338)` → 当前会话切换到副实例
+  - 副实例上 `workspace_info` 返回 PID 8120，`func_query` 返回 `steamclient64.dll` 中的函数（路由转发验证通过）
+  - `close_instance(gui:8120:13338, save_current=true)` → 副实例保存并退出，session 自动 fallback 回控制器
+  - `list_instances` → 列表清空，只剩控制器
+
+## 版本信息
+
+- 包版本已更新为带控制器改动的开发版本。
 
 ## 版本信息
 
