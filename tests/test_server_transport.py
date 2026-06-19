@@ -60,12 +60,16 @@ class DispatchProxyTransportTests(unittest.TestCase):
         _ConnectFailureConnection.reset()
         self._old_host = server.IDA_HOST
         self._old_port = server.IDA_PORT
+        self._old_targets = dict(server._SESSION_TARGETS)
         server.IDA_HOST = "127.0.0.1"
         server.IDA_PORT = 13337
+        server._SESSION_TARGETS.clear()
 
     def tearDown(self):
         server.IDA_HOST = self._old_host
         server.IDA_PORT = self._old_port
+        server._SESSION_TARGETS.clear()
+        server._SESSION_TARGETS.update(self._old_targets)
 
     def test_proxy_request_forwards_external_base_header(self):
         original_getter = server.get_current_request_external_base_url
@@ -146,6 +150,63 @@ class DispatchProxyTransportTests(unittest.TestCase):
         self.assertIn("refused", response["error"]["data"])
         self.assertEqual(len(_ConnectFailureConnection.instances), 1)
         self.assertEqual(_ConnectFailureConnection.instances[0].request_calls, 1)
+
+    def test_ida_instances_reports_directory_details_and_current_target(self):
+        discovered = [{
+            "host": "0.0.0.0",
+            "port": 13337,
+            "pid": 42,
+            "binary": "sample.exe",
+            "input_path": "C:\\samples\\sample.exe",
+            "idb_path": "C:\\samples\\sample.i64",
+            "process_cwd": "C:\\IDA",
+            "backend": "gui",
+        }]
+        with patch("ida_pro_mcp.server.discover_instances", return_value=discovered):
+            result = server.ida_instances()
+
+        self.assertEqual(result["count"], 1)
+        self.assertTrue(result["instances"][0]["selected"])
+        self.assertEqual(result["instances"][0]["connect_host"], "127.0.0.1")
+        self.assertEqual(result["instances"][0]["directories"]["process_cwd"], "C:\\IDA")
+        self.assertEqual(result["current"]["instance_id"], "gui:42:13337")
+
+    def test_ida_select_instance_changes_target_for_current_session(self):
+        discovered = [{
+            "host": "0.0.0.0",
+            "port": 13338,
+            "pid": 43,
+            "binary": "second.exe",
+            "input_path": "C:\\samples\\second.exe",
+            "idb_path": "C:\\samples\\second.i64",
+            "process_cwd": "C:\\IDA",
+            "backend": "gui",
+        }]
+        with (
+            patch("ida_pro_mcp.server.discover_instances", return_value=discovered),
+            patch("ida_pro_mcp.server.probe_instance", return_value=True),
+            patch.object(server, "_transport_session_id", return_value="http:test"),
+        ):
+            result = server.ida_select_instance("gui:43:13338")
+            target = server._current_target()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(target, ("127.0.0.1", 13338))
+
+    def test_tools_list_includes_proxy_management_tools(self):
+        remote = {
+            "jsonrpc": "2.0",
+            "result": {"tools": [{"name": "decompile"}]},
+            "id": 1,
+        }
+        request = {"jsonrpc": "2.0", "method": "tools/list", "id": 1}
+        with patch("ida_pro_mcp.server._proxy_to_ida", return_value=remote):
+            response = server.dispatch_proxy(request)
+
+        names = {tool["name"] for tool in response["result"]["tools"]}
+        self.assertIn("decompile", names)
+        self.assertIn("ida_instances", names)
+        self.assertIn("ida_select_instance", names)
 
 
 if __name__ == "__main__":

@@ -339,7 +339,7 @@ wheels = [
 
 [[package]]
 name = "ida-pro-mcp"
-version = "2.0.0"
+version = "2.0.0+controller1.batch1"
 source = { editable = "." }
 dependencies = [
     { name = "idapro" },

@@ -2,10 +2,13 @@ import argparse
 import http.client
 import json
 import os
+import platform
 import re
+import socket
 import sys
+import threading
 import traceback
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict
 from urllib.parse import parse_qs, urlparse
 
 if TYPE_CHECKING:
@@ -44,13 +47,13 @@ except ImportError:
     )
 
 try:
-    from .ida_mcp.discovery import discover_instances, probe_instance
+    from .ida_mcp.discovery import describe_instance, discover_instances, probe_instance
 except ImportError:
     try:
-        from ida_mcp.discovery import discover_instances, probe_instance
+        from ida_mcp.discovery import describe_instance, discover_instances, probe_instance
     except ImportError:
         sys.path.insert(0, os.path.join(os.path.dirname(__file__), "ida_mcp"))
-        from discovery import discover_instances, probe_instance
+        from discovery import describe_instance, discover_instances, probe_instance
 
         sys.path.pop(0)
 
@@ -58,11 +61,134 @@ DEFAULT_IDA_HOST = "127.0.0.1"
 DEFAULT_IDA_PORT = 13337
 IDA_HOST = DEFAULT_IDA_HOST
 IDA_PORT = DEFAULT_IDA_PORT
+_SESSION_TARGETS: dict[str, tuple[str, int]] = {}
+_SESSION_TARGETS_LOCK = threading.RLock()
 
 mcp = McpServer("ida-pro-mcp")
 dispatch_original = mcp.registry.dispatch
 
 _OUTPUT_PATH_RE = re.compile(r"^/output/([a-f0-9-]+)\.(\w+)$")
+_PROXY_MANAGEMENT_TOOLS = {"ida_instances", "ida_select_instance"}
+
+
+class IdaInstancesResult(TypedDict):
+    current: dict[str, Any]
+    instances: list[dict[str, Any]]
+    count: int
+    host: dict[str, str]
+
+
+class IdaSelectInstanceResult(TypedDict):
+    success: bool
+    selected: dict[str, Any]
+    message: str
+
+
+def _transport_session_id() -> str:
+    return mcp.get_current_transport_session_id() or "default"
+
+
+def _connect_host(host: str) -> str:
+    """Translate wildcard bind addresses into a usable local destination."""
+    if host in {"0.0.0.0", "::", ""}:
+        return "127.0.0.1"
+    return host
+
+
+def _current_target() -> tuple[str, int]:
+    session_id = _transport_session_id()
+    with _SESSION_TARGETS_LOCK:
+        return _SESSION_TARGETS.get(session_id, (IDA_HOST, IDA_PORT))
+
+
+def _instance_details() -> list[dict[str, Any]]:
+    current_host, current_port = _current_target()
+    result = []
+    for instance in discover_instances():
+        details = describe_instance(instance)
+        connect_host = _connect_host(str(instance["host"]))
+        details["connect_host"] = connect_host
+        details["discovered"] = True
+        details["selected"] = (
+            connect_host == _connect_host(current_host)
+            and int(instance["port"]) == current_port
+        )
+        result.append(details)
+    return result
+
+
+@mcp.tool
+def ida_instances() -> IdaInstancesResult:
+    """List IDA instances on the proxy host, including process/input/IDB directories and the current target."""
+    current_host, current_port = _current_target()
+    instances = _instance_details()
+    selected = next((item for item in instances if item["selected"]), None)
+    current = selected or {
+        "instance_id": "",
+        "host": current_host,
+        "connect_host": _connect_host(current_host),
+        "port": current_port,
+        "selected": True,
+        "discovered": False,
+    }
+    return {
+        "current": current,
+        "instances": instances,
+        "count": len(instances),
+        "host": {
+            "hostname": socket.gethostname(),
+            "platform": platform.platform(),
+            "proxy_cwd": os.getcwd(),
+        },
+    }
+
+
+@mcp.tool
+def ida_select_instance(
+    selector: Annotated[
+        str,
+        "Instance ID from ida_instances, or a unique port, binary name, input path, or IDB path.",
+    ],
+) -> IdaSelectInstanceResult:
+    """Select the IDA instance used by subsequent calls in this MCP client session."""
+    selector = selector.strip()
+    if not selector:
+        raise ValueError("selector is required; call ida_instances first")
+
+    matches = []
+    for instance in _instance_details():
+        values = {
+            str(instance.get("instance_id", "")),
+            str(instance.get("port", "")),
+            str(instance.get("binary", "")),
+            str(instance.get("input_path", "")),
+            str(instance.get("idb_path", "")),
+        }
+        if selector in values:
+            matches.append(instance)
+
+    if not matches:
+        raise ValueError(
+            f"IDA instance not found: {selector!r}. Call ida_instances to refresh the list."
+        )
+    if len(matches) > 1:
+        ids = ", ".join(str(item["instance_id"]) for item in matches)
+        raise ValueError(f"Ambiguous selector {selector!r}; use an instance_id: {ids}")
+
+    selected = matches[0]
+    host = str(selected["connect_host"])
+    port = int(selected["port"])
+    if not probe_instance(host, port, timeout=2.0):
+        raise RuntimeError(f"IDA instance is no longer reachable at {host}:{port}")
+
+    with _SESSION_TARGETS_LOCK:
+        _SESSION_TARGETS[_transport_session_id()] = (host, port)
+    selected["selected"] = True
+    return {
+        "success": True,
+        "selected": selected,
+        "message": f"Selected {selected.get('binary') or selected['instance_id']} at {host}:{port}",
+    }
 
 
 def _get_proxy_request_path() -> str:
@@ -94,7 +220,8 @@ def _proxy_to_ida(payload: bytes | str | dict) -> dict:
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
 
-    conn = http.client.HTTPConnection(IDA_HOST, IDA_PORT, timeout=30)
+    target_host, target_port = _current_target()
+    conn = http.client.HTTPConnection(target_host, target_port, timeout=30)
     try:
         conn.request(
             "POST",
@@ -115,7 +242,8 @@ def _proxy_to_ida(payload: bytes | str | dict) -> dict:
 
 def _proxy_output_download(path: str) -> tuple[int, str, list[tuple[str, str]], bytes]:
     """Proxy a raw output download from the configured IDA instance."""
-    conn = http.client.HTTPConnection(IDA_HOST, IDA_PORT, timeout=30)
+    target_host, target_port = _current_target()
+    conn = http.client.HTTPConnection(target_host, target_port, timeout=30)
     try:
         conn.request("GET", path)
         response = conn.getresponse()
@@ -135,6 +263,33 @@ def dispatch_proxy(request: dict | str | bytes | bytearray) -> JsonRpcResponse |
         return dispatch_original(request)
     if request_obj["method"].startswith("notifications/"):
         return dispatch_original(request)
+    if request_obj["method"] == "tools/list":
+        local_tools = mcp._mcp_tools_list().get("tools", [])
+        try:
+            response = _proxy_to_ida(request)
+            if "result" not in response:
+                return JsonRpcResponse(
+                    {
+                        "jsonrpc": "2.0",
+                        "result": {"tools": local_tools},
+                        "id": request_obj.get("id"),
+                    }
+                )
+            remote_tools = response.get("result", {}).get("tools", [])
+            response["result"] = {"tools": remote_tools + local_tools}
+            return response
+        except Exception:
+            return JsonRpcResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "result": {"tools": local_tools},
+                    "id": request_obj.get("id"),
+                }
+            )
+    if request_obj["method"] == "tools/call":
+        tool_name = (request_obj.get("params") or {}).get("name", "")
+        if tool_name in _PROXY_MANAGEMENT_TOOLS:
+            return dispatch_original(request)
 
     try:
         return _proxy_to_ida(request)

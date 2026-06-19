@@ -74,6 +74,44 @@ def test_register_overwrites_existing():
         assert data["binary"] == "second.bin"
 
 
+@test()
+def test_register_records_working_directory_and_input_path():
+    with _tmp_instances_dir() as tmp:
+        discovery.register_instance(
+            "127.0.0.1",
+            55006,
+            os.getpid(),
+            "sample.exe",
+            "C:\\samples\\sample.i64",
+            input_path="C:\\samples\\sample.exe",
+            process_cwd="C:\\IDA",
+        )
+        with open(os.path.join(tmp, "instance_55006.json"), "r") as f:
+            data = json.load(f)
+        assert data["input_path"] == "C:\\samples\\sample.exe"
+        assert data["process_cwd"] == "C:\\IDA"
+
+
+@test()
+def test_describe_instance_adds_stable_id_and_directories():
+    details = discovery.describe_instance({
+        "host": "127.0.0.1",
+        "port": 55007,
+        "pid": 123,
+        "binary": "sample",
+        "input_path": "/samples/sample",
+        "idb_path": "/samples/sample.i64",
+        "process_cwd": "/opt/ida",
+        "backend": "gui",
+    })
+    assert details["instance_id"] == "gui:123:55007"
+    assert details["directories"] == {
+        "process_cwd": "/opt/ida",
+        "input_dir": "/samples",
+        "idb_dir": "/samples",
+    }
+
+
 # ---------------------------------------------------------------------------
 # PID liveness
 # ---------------------------------------------------------------------------

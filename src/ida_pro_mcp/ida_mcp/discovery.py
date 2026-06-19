@@ -32,7 +32,9 @@ class InstanceInfo(TypedDict, total=False):
     port: int
     pid: int
     binary: str
+    input_path: str
     idb_path: str
+    process_cwd: str
     started_at: str
     backend: str  # "gui" or "worker"
 
@@ -52,7 +54,14 @@ def _instance_file_path(port: int) -> str:
 
 
 def register_instance(
-    host: str, port: int, pid: int, binary: str, idb_path: str, backend: str = "gui"
+    host: str,
+    port: int,
+    pid: int,
+    binary: str,
+    idb_path: str,
+    backend: str = "gui",
+    input_path: str = "",
+    process_cwd: str | None = None,
 ) -> str:
     """Write an instance registration file. Returns the file path."""
     info: InstanceInfo = {
@@ -60,7 +69,9 @@ def register_instance(
         "port": port,
         "pid": pid,
         "binary": binary,
+        "input_path": input_path,
         "idb_path": idb_path,
+        "process_cwd": process_cwd if process_cwd is not None else os.getcwd(),
         "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "backend": backend,
     }
@@ -80,6 +91,24 @@ def register_instance(
             pass
         raise
     return file_path
+
+
+def describe_instance(info: InstanceInfo) -> dict:
+    """Return stable selection and directory metadata for an instance."""
+    input_path = info.get("input_path", "")
+    idb_path = info.get("idb_path", "")
+    port = int(info["port"])
+    pid = int(info["pid"])
+    backend = info.get("backend", "gui")
+    return {
+        **info,
+        "instance_id": f"{backend}:{pid}:{port}",
+        "directories": {
+            "process_cwd": info.get("process_cwd", ""),
+            "input_dir": os.path.dirname(input_path) if input_path else "",
+            "idb_dir": os.path.dirname(idb_path) if idb_path else "",
+        },
+    }
 
 
 def unregister_instance(port: int) -> bool:
@@ -119,6 +148,8 @@ def is_pid_alive(pid: int) -> bool:
 
 def probe_instance(host: str, port: int, timeout: float = 2.0) -> bool:
     """Check if an instance is reachable via TCP."""
+    if host in {"", "0.0.0.0", "::"}:
+        host = "127.0.0.1"
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -176,12 +207,25 @@ def discover_instances() -> list[InstanceInfo]:
 
 
 def _find_existing_idb(file_path: str) -> str | None:
-    """Return the path of an existing IDB next to `file_path`, if any."""
+    """Return the path of an existing IDB next to `file_path`, if any.
+
+    IDA can name the database two ways depending on version and platform:
+      - ``<full_name>.i64``  e.g.  foo.exe.i64   (append to full filename)
+      - ``<stem>.i64``       e.g.  foo.i64        (strip original extension)
+
+    The append form is checked first because it is the Windows default; this
+    also avoids the "Overwrite existing database?" prompt when launching IDA
+    against a binary whose IDB already exists.
+    """
+    for ext in (".i64", ".idb"):
+        candidate = file_path + ext
+        if os.path.isfile(candidate):
+            return candidate
     base = os.path.splitext(file_path)[0]
     for ext in (".i64", ".idb"):
-        idb_path = base + ext
-        if os.path.isfile(idb_path):
-            return idb_path
+        candidate = base + ext
+        if os.path.isfile(candidate):
+            return candidate
     return None
 
 

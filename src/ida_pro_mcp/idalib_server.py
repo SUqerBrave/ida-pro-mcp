@@ -72,6 +72,7 @@ def _register_in_discovery(host: str, port: int, input_path: Path) -> None:
             port=port,
             pid=os.getpid(),
             binary=input_path.name,
+            input_path=str(input_path),
             idb_path=str(input_path),
             backend="worker",
         )

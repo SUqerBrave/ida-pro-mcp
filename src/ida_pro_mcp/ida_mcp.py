@@ -5,79 +5,103 @@ It loads the actual implementation from the ida_mcp package.
 """
 
 import sys
+import json
+import os
+import tempfile
 import idaapi
 import ida_kernwin
-import ida_netnode
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from . import ida_mcp
 
 
-NETNODE_AUTOSTART = "$ ida_mcp.autostart"
-NETNODE_CONFIG = "$ ida_mcp.config"
-_ALT_PORT = 0  # altval index for the persisted port (0 = not set)
-_ALT_PERSIST = 1  # altval index for the "save host/port" preference
-_SUP_HOST = 0  # supval index for the persisted host
+def _get_global_config_path() -> str:
+    if sys.platform == "win32":
+        user_dir = os.path.join(os.environ["APPDATA"], "Hex-Rays", "IDA Pro")
+    else:
+        user_dir = os.path.join(os.path.expanduser("~"), ".idapro")
+    return os.path.join(user_dir, "mcp", "config.json")
+
+
+def _read_global_config() -> dict:
+    try:
+        with open(_get_global_config_path(), "r", encoding="utf-8") as f:
+            value = json.load(f)
+        return value if isinstance(value, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_global_config(config: dict) -> None:
+    path = _get_global_config_path()
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=".config_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=2)
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
 
 
 def _get_autostart() -> bool:
-    """Read the autostart preference from the IDB. Defaults to True."""
-    node = ida_netnode.netnode(NETNODE_AUTOSTART)
-    val = node.altval(0)  # 0 = not set, 1 = off, 2 = on
-    return val != 1
+    """Read the global autostart preference. Defaults to True."""
+    return bool(_read_global_config().get("autostart", True))
 
 
 def _set_autostart(enabled: bool):
-    """Persist the autostart preference into the IDB."""
-    node = ida_netnode.netnode(NETNODE_AUTOSTART, 0, True)
-    node.altset(0, 1 if not enabled else 2)
+    """Persist the global autostart preference."""
+    config = _read_global_config()
+    config["autostart"] = enabled
+    _write_global_config(config)
 
 
 def _get_port(default: int) -> int:
-    """Read the persisted server port from the IDB. Defaults to `default`."""
-    node = ida_netnode.netnode(NETNODE_CONFIG)
-    val = node.altval(_ALT_PORT)  # 0 = not set
-    return val if val != 0 else default
+    """Read the globally persisted server port."""
+    value = _read_global_config().get("port", default)
+    return value if isinstance(value, int) and 1 <= value <= 65535 else default
 
 
 def _set_port(port: int):
-    """Persist the server port into the IDB."""
-    node = ida_netnode.netnode(NETNODE_CONFIG, 0, True)
-    node.altset(_ALT_PORT, port)
+    config = _read_global_config()
+    config["port"] = port
+    _write_global_config(config)
 
 
 def _get_host(default: str) -> str:
-    """Read the persisted server host from the IDB. Defaults to `default`."""
-    node = ida_netnode.netnode(NETNODE_CONFIG)
-    val = node.supstr(_SUP_HOST)
-    return val if val else default
+    value = _read_global_config().get("host", default)
+    return value if isinstance(value, str) and value else default
 
 
 def _set_host(host: str):
-    """Persist the server host into the IDB."""
-    node = ida_netnode.netnode(NETNODE_CONFIG, 0, True)
-    node.supset(_SUP_HOST, host)
+    config = _read_global_config()
+    config["host"] = host
+    _write_global_config(config)
 
 
 def _get_persist() -> bool:
-    """Read the 'save host/port' preference from the IDB. Defaults to True."""
-    node = ida_netnode.netnode(NETNODE_CONFIG)
-    val = node.altval(_ALT_PERSIST)  # 0 = not set, 1 = off, 2 = on
-    return val != 1
+    value = _read_global_config().get("persist", True)
+    return bool(value)
 
 
 def _set_persist(enabled: bool):
-    """Persist the 'save host/port' preference into the IDB."""
-    node = ida_netnode.netnode(NETNODE_CONFIG, 0, True)
-    node.altset(_ALT_PERSIST, 2 if enabled else 1)
+    config = _read_global_config()
+    config["persist"] = enabled
+    _write_global_config(config)
 
 
 def _clear_endpoint():
-    """Forget any persisted host/port so the next load uses the defaults."""
-    node = ida_netnode.netnode(NETNODE_CONFIG, 0, True)
-    node.altdel(_ALT_PORT)
-    node.supdel(_SUP_HOST)
+    """Forget the globally persisted host/port."""
+    config = _read_global_config()
+    config.pop("host", None)
+    config.pop("port", None)
+    _write_global_config(config)
 
 
 def unload_package(package_name: str):
@@ -105,7 +129,7 @@ MCP Server Configuration
 <Host:{host}>
 <Port:{port}>
 <Autostart server when IDA opens:{autostart}>
-<Save host and port to this database:{save_endpoint}>{checks}>
+<Save host and port globally:{save_endpoint}>{checks}>
 """
         super().__init__(
             form_str,
@@ -172,7 +196,7 @@ class MCPConfigHandler(idaapi.action_handler_t):
             _set_host(host)
             _set_port(port)
             if endpoint_changed or persist != old_persist:
-                print(f"[MCP] Configuration updated: {host}:{port} (saved to IDB)")
+                print(f"[MCP] Configuration updated: {host}:{port} (saved globally)")
         else:
             if persist != old_persist:
                 _clear_endpoint()  # next load falls back to defaults
@@ -285,8 +309,10 @@ class MCP(idaapi.plugin_t):
         unload_package("ida_mcp")
         if TYPE_CHECKING:
             from .ida_mcp import MCP_SERVER, IdaMcpHttpRequestHandler
+            from .ida_mcp.api_controller import configure_controller
         else:
             from ida_mcp import MCP_SERVER, IdaMcpHttpRequestHandler
+            from ida_mcp.api_controller import configure_controller
 
         port = self.port
         max_port = port + 100
@@ -298,6 +324,10 @@ class MCP(idaapi.plugin_t):
                 print(f"  Config: http://{self.host}:{port}/config.html")
                 self.mcp = MCP_SERVER
                 self._register_instance(port)
+                if configure_controller(port, self.port, os.getpid()):
+                    print(f"[MCP] Controller mode enabled on port {port}")
+                else:
+                    print(f"[MCP] Secondary instance registered on port {port}")
                 return
             except OSError as e:
                 if e.errno in (48, 98, 10048):  # Address already in use
@@ -316,12 +346,14 @@ class MCP(idaapi.plugin_t):
             import idc
             import ida_nalt
             binary = ida_nalt.get_root_filename() or ""
+            input_path = ida_nalt.get_input_file_path() or ""
             idb_path = idc.get_idb_path() or ""
             file_path = register_instance(
                 host=self.host,
                 port=port,
                 pid=os.getpid(),
                 binary=binary,
+                input_path=input_path,
                 idb_path=idb_path,
             )
             self._registered_port = port
@@ -343,4 +375,3 @@ class MCP(idaapi.plugin_t):
 
 def PLUGIN_ENTRY():
     return MCP()
-

@@ -186,6 +186,40 @@ ida-pro-mcp --transport http://0.0.0.0:8744/sse
 
 Remote clients use `http://IDA_MACHINE_IP:8744/mcp` or `/sse`.
 
+When the proxy runs on a Windows analysis host with multiple IDA GUI windows,
+it exposes two local management tools in addition to the selected IDA's tools:
+
+- `ida_instances()`: discover running IDA instances and report the selected
+  target, PID/port, input and IDB paths, IDA process working directory, and
+  the corresponding directories.
+- `ida_select_instance(selector)`: switch subsequent calls from the current
+  MCP client session to an instance returned by `ida_instances`. Prefer the
+  stable `instance_id`; a unique port, binary name, input path, or IDB path is
+  also accepted.
+
+Selection is scoped to the MCP transport session, so separate remote clients
+can use different IDA instances through the same proxy. Newly opened IDA
+windows appear on the next `ida_instances()` call.
+
+For memory-constrained Windows hosts, keep one persistent controller IDA on the
+configured base port (for example `13337`) and use short-lived secondary IDAs:
+
+- `workspace_info()`: show the current IDA executable, process working
+  directory, input file and IDB paths.
+- `workspace_list(path="", pattern="*", recursive=False, limit=200)`: browse
+  files on the IDA host. Relative paths use the current input directory.
+- `list_instances()`: list the persistent controller and secondary instances.
+- `open_instance(file_path, switch=True)`: launch a secondary IDA on the next
+  available port and route this MCP session to it.
+- `select_instance(selector)`: route subsequent analysis calls to an existing
+  main or secondary instance.
+- `close_instance(selector, save_current=True)`: save and close a secondary;
+  sessions that selected it fall back to the persistent controller.
+
+Codex remains connected to the controller's fixed endpoint while ordinary tool
+calls are forwarded to the selected secondary. Multiple IDAs coexist only when
+needed; the controller is never closed by management tools.
+
 After installing [`idalib`](https://docs.hex-rays.com/core/idalib/getting-started) you can also run a headless MCP server. You can start with an initial binary:
 
 ```sh
